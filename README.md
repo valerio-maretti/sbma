@@ -75,7 +75,8 @@ The final assignment would be:
 **Recipient <sub>2</sub> &rarr; [s<sub>2,2</sub>, s<sub>3,2</sub>]**<br>
 
 Expressed as python dictionary where the keys represent the column index and the values the row indexes:
-```python
+
+```text
 {0: array([1]), 1: array([0, 4, 5]), 2: array([2, 3])}
 ```
 
@@ -93,12 +94,19 @@ compared to many hours with free / commercial solvers.
 
 #### Technical Implementation:
 - **Compiled Core:** C++ implementation with Python bindings for speed and usability
-- **Memory Efficient:** Uses less than 5% of matrix size for internal calculations 
+- **Working memory.** The C++ working buffers can use less than 5% of the input
+  matrix size, depending on its shape and the allocation counts. During
+  refinement, the gain cache alone uses `4 * n_cols**2` bytes.
+- **NaN check.** By default, Python temporarily allocates a boolean mask with one
+  byte per score (25% of a `float32` matrix). If the scores are already known to
+  be NaN-free, `check_nan=False` skips this allocation.
 - **Hardware Optimized:** Leverages AVX2 instruction set when available
 
 #### Performance Characteristics:
 - **Robust Scaling:** Handles matrices over 200GB
-- **Matrix Layout:** Works well with both row-major (C) and column-major (F) matrix layout (see benchmark)
+- **Matrix layout.** The solver reads aligned, C-contiguous matrices directly.
+  For Fortran-order, strided, or unaligned inputs, it makes a full-size copy
+  after the NaN check has released its mask.
  
 #### Algorithm Approach:
 1. **Initial Solution Phase:** Quick generation of initial assignments (optimized for C-contiguous arrays)
@@ -131,7 +139,7 @@ Where:
 You can clone the git repository and run the setup script.
 
 ```bash
-$ git clone https://gitlab.com/valerio.maretti/sbma.git
+$ git clone https://github.com/valerio-maretti/sbma.git
 $ cd sbma
 $ pip install .
 ```
@@ -146,62 +154,47 @@ as a dependency, primarily for input checking and casting.
 
 ## Usage
 
-The `solve` function expects:
-- A `np.float32` score matrix (`NaN` are not allowed)
-- A `np.int32/int64` assignment array
-
-Eg
+Pass a 2D `float32` score matrix free of NaNs and a 1D integer array of
+allocation counts to `solve`. Each column needs a positive count, and the counts
+must sum to the number of rows. The example uses the six items and three
+recipients shown above.
 
 ```python
 import numpy as np
-from sbma.solver import solve
+from sbma import solve
 
-np.random.seed(0)
+scores = np.array(
+    [
+        [5, 8, 2],
+        [9, 6, 1],
+        [2, 1, 7],
+        [1, 3, 8],
+        [6, 7, 3],
+        [8, 7, 4],
+    ],
+    dtype=np.float32,
+)
+counts = np.array([1, 3, 2], dtype=np.int32)
 
-# Define problem parameters
-n_cols = 3  # Number of recipients
-ar_counts = np.random.randint(1, 5, n_cols)  # Min and Max number of items each recipient get
-n_rows = ar_counts.sum()  # Total number of items to assign
-
-# Random score matrix (each cell represents score for assigning item i to recipient j)
-mat = np.random.random((n_rows, n_cols)).astype(np.float32)
-
-# Solve the assignment problem
-results, status_msg, output_sum = solve(mat, ar_counts)
-
-print(f"Assignment requirements:\n{ar_counts}")
-array([2, 4, 1])  # First recipient gets 2 items, second gets 4, third gets 1
-
-print(f"Number of rows: {n_rows}")
-7  # Equal to the sum of the item to assign
-
-print(f"Score matrix: {mat.round(3)}")  # Round for a better visualization
-array([[0.933, 0.128, 0.999],
-       [0.236, 0.397, 0.388],
-       [0.67,  0.936, 0.846],
-       [0.313, 0.525, 0.443],
-       [0.23,  0.534, 0.914],
-       [0.457, 0.431, 0.939],
-       [0.778, 0.716, 0.803]])
-
-print("Optimal assignments:\n", results)
-{0: array([0, 6]), 1: array([1, 2, 3, 4]), 2: array([5])}
-# Meaning: 
-# - Recipient 0 gets items 0 and 6
-# - Recipient 1 gets items 1, 2, 3 and 4
-# - Recipient 2 gets item 5
-
-print(f"Solution status:\n{status_msg}")  # Indicates runtime and iterations
-'Stop condition reached in 0.000s after 1 iteration'
-
-print(f"Total score achieved:\n{output_sum}")
-5.041  # Sum of scores for all selected assignments
+assignments, status, total_score = solve(scores, counts)
+print({col: rows.tolist() for col, rows in assignments.items()})
+# {0: [1], 1: [0, 4, 5], 2: [2, 3]}
+print(total_score)  # 46.0
+print(status)  # Stopping condition and runtime
 ```
 
 Check the `solve` docstring to see the optional parameters related to the stop
 conditions and the verbosity.
 
 ## Benchmark against OR-Tools
+
+From the repository root, install the optional benchmark dependencies and run
+the comparison.
+
+```bash
+python -m pip install ".[benchmark]"
+python -m sbma.benchmarks.ortools_assignment
+```
 
 To evaluate the performance of the solver, it is benchmarked against OR-Tools, 
 the Google optimization library using randomly generated data.<br>

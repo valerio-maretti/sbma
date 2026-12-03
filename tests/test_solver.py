@@ -221,6 +221,71 @@ def test_array_contiguity(order):
     _assert(mat, ar_counts, results, notes, output_sum)
 
 
+@pytest.mark.parametrize(
+    "view",
+    [
+        pytest.param(lambda m: m[:, ::2], id="column-step"),
+        pytest.param(lambda m: m[::2], id="row-step"),
+        pytest.param(lambda m: m[::-1], id="reversed-rows"),
+        pytest.param(lambda m: m[:, ::-1], id="reversed-cols"),
+        pytest.param(lambda m: m[1:-1, 1:-1], id="inner-block"),
+        pytest.param(lambda m: m.T.copy(order="C").T[:, ::2], id="f-order-column-step"),
+    ],
+)
+@pytest.mark.parametrize("skip_first_phase", [True, False])
+def test_non_contiguous_view(view, skip_first_phase):
+    """A strided view must give the same result as its contiguous copy.
+
+    The C++ extension reads the matrix as a dense row-major buffer, so a view
+    passed through unchanged would be scored on the wrong values.
+    """
+    rng = np.random.default_rng(0)
+    base = rng.random((60, 24)).astype(np.float32)
+    mat = view(base)
+    assert not mat.flags["C_CONTIGUOUS"]
+
+    mat_copy = np.ascontiguousarray(mat)
+    assert np.array_equal(mat, mat_copy)
+
+    n_rows, n_cols = mat.shape
+    ar_counts = np.full(n_cols, n_rows // n_cols)
+    ar_counts[: n_rows % n_cols] += 1
+
+    results_view, _, sum_view = solve(mat, ar_counts, skip_first_phase=skip_first_phase)
+    results_copy, _, sum_copy = solve(mat_copy, ar_counts, skip_first_phase=skip_first_phase)
+
+    assert sum_view == sum_copy
+    assert {k: v.tolist() for k, v in results_view.items()} == {k: v.tolist() for k, v in results_copy.items()}
+    _assert(mat, ar_counts, results_view, "", sum_view)
+
+
+@pytest.mark.parametrize(
+    "mat",
+    [
+        pytest.param(np.ones((6, 6), dtype=np.float32)[:, ::2], id="strided"),
+        pytest.param(np.ones((6, 3), dtype=np.float32, order="F"), id="f-order"),
+        pytest.param(np.ones((6, 3), dtype=np.float64), id="float64"),
+        pytest.param(np.ones((6, 3), dtype=">f4"), id="big-endian"),
+    ],
+)
+def test_extension_rejects_unsupported_matrix(mat):
+    """The raw extension must refuse buffers it cannot read correctly."""
+    from sbma._solver import solve as cpp_solve
+
+    with pytest.raises(ValueError):
+        cpp_solve(mat, np.array([2, 2, 2], dtype=np.int32), 1.0, 0.0, 0.0, 10, False, False)
+
+
+def test_extension_rejects_unsupported_counts():
+    """The raw extension must refuse a counts array it cannot read correctly."""
+    from sbma._solver import solve as cpp_solve
+
+    mat = np.ones((6, 3), dtype=np.float32)
+    for counts in (np.array([2, 2, 2], dtype=np.int64), np.array([2, 0, 2, 0, 2], dtype=np.int32)[::2]):
+        with pytest.raises(ValueError):
+            cpp_solve(mat, counts, 1.0, 0.0, 0.0, 10, False, False)
+
+
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("c_cols, max_counts", [(6, 3), (200, 500)])
 @pytest.mark.parametrize("skip_first_phase", [True, False])
@@ -244,6 +309,25 @@ def test_deterministic(c_cols, max_counts, order, skip_first_phase):
     assert sum1 == sum2
     assert res_list1 == res_list2
     assert_results(mat, ar_counts, results1, sum1)
+
+
+def test_directional_gain_cache():
+    """The second pass must use the gain from column 1 to column 0."""
+    mat = np.array(
+        [[2, 0, 0, 0],
+         [3, 2, 0, 0],
+         [4, 4, 0, 0],
+         [0, 0, 0, 1]],
+        dtype=np.float32,
+    )
+    counts = np.ones(4, dtype=np.int32)
+
+    # The first pass swaps columns 0 and 2. On the second pass, swapping 0 and 1
+    # gains one point. Reusing the 0-to-2 gain (-2) for 1-to-0 (+1) skips it.
+    results, _, score = solve(mat, counts, skip_first_phase=True, max_iterations=2)
+
+    assert score == 8
+    assert {col: rows.tolist() for col, rows in results.items()} == {0: [1], 1: [2], 2: [0], 3: [3]}
 
 
 def test_hardcoded():

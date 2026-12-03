@@ -209,12 +209,16 @@ def solve(
         if np.isnan(mat).any():
             raise ValueError("Found NaN in the input matrix")
 
-    if mat.flags["F_CONTIGUOUS"]:
-        warnings.warn("Warning: Input matrix is F-contiguous (column-major). "
-                      "Calling 'np.ascontiguousarray' to make it C-contiguous. "
-                      "For optimal performance, convert to "
-                      "row-major using .copy(order='C')")
-        mat_c = np.ascontiguousarray(mat)
+    # The C++ extension reads the raw buffer as a dense row-major block, so any
+    # other layout (F order, or a strided view such as mat[:, ::2] or mat[::-1])
+    # must be copied first, or it would silently read the wrong values.
+    if not (mat.flags["C_CONTIGUOUS"] and mat.flags["ALIGNED"]):
+        if mat.flags["F_CONTIGUOUS"]:
+            warnings.warn("Warning: Input matrix is F-contiguous (column-major). "
+                          "Copying it to a C-contiguous array. "
+                          "For optimal performance, convert to "
+                          "row-major using .copy(order='C')")
+        mat_c = np.require(mat, requirements=["C_CONTIGUOUS", "ALIGNED"])
     else:
         mat_c = mat
 
@@ -235,7 +239,7 @@ def solve(
 if __name__ == "__main__":
     from time import time
 
-    _mat, _ar_counts = generate_random_input(500, 1000, seed=0, order="C")
+    _mat, _ar_counts = generate_random_input(100, 1000, seed=0, order="C")
     print(f"Input: shape={_mat.shape}, size={_mat.size:,d}")
     if _ar_counts.shape[0] < 15:
         print(f"Counts: {_ar_counts}")
