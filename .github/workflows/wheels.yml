@@ -31,7 +31,7 @@ jobs:
 
       - uses: pypa/cibuildwheel@v2.23.3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}
           path: ./wheelhouse/*.whl
@@ -114,7 +114,7 @@ jobs:
           python -m pip install dist/*.tar.gz
           cd "$(mktemp -d)" && pytest "$GITHUB_WORKSPACE/tests/test_solver.py"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
